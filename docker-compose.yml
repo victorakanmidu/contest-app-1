@@ -1,0 +1,138 @@
+version: '3.8'
+
+services:
+  # MongoDB Database
+  mongodb:
+    image: mongo:6.0
+    container_name: contest-voting-mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: password123
+      MONGO_INITDB_DATABASE: contest_voting
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+      - ./mongo-init.js:/docker-entrypoint-initdb.d/mongo-init.js:ro
+    networks:
+      - contest-voting-network
+
+  # Redis for caching (optional)
+  redis:
+    image: redis:7-alpine
+    container_name: contest-voting-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - contest-voting-network
+
+  # Backend API
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: contest-voting-backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      MONGODB_URI: mongodb://admin:password123@mongodb:27017/contest_voting?authSource=admin
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: your_jwt_secret_key_here
+      PAYSTACK_SECRET_KEY: sk_test_your_paystack_secret_key
+      PAYSTACK_PUBLIC_KEY: pk_test_your_paystack_public_key
+      PAYSTACK_WEBHOOK_SECRET: your_webhook_secret
+      ADMIN_EMAIL: admin@contestapp.com
+      ADMIN_PASSWORD: admin123
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./uploads:/app/uploads
+      - ./logs:/app/logs
+    depends_on:
+      - mongodb
+      - redis
+    networks:
+      - contest-voting-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Frontend (React App)
+  frontend:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    container_name: contest-voting-frontend
+    restart: unless-stopped
+    environment:
+      REACT_APP_API_URL: http://localhost:5000
+      REACT_APP_PAYSTACK_PUBLIC_KEY: pk_test_your_paystack_public_key
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - contest-voting-network
+
+  # Nginx Reverse Proxy
+  nginx:
+    image: nginx:alpine
+    container_name: contest-voting-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro
+      - ./uploads:/var/www/uploads:ro
+    depends_on:
+      - backend
+      - frontend
+    networks:
+      - contest-voting-network
+
+  # PM2 Process Manager (optional)
+  pm2:
+    image: node:18-alpine
+    container_name: contest-voting-pm2
+    restart: unless-stopped
+    working_dir: /app
+    command: >
+      sh -c "npm install -g pm2 &&
+              pm2 start ecosystem.config.js --env production &&
+              pm2 logs"
+    volumes:
+      - .:/app
+    depends_on:
+      - backend
+    networks:
+      - contest-voting-network
+
+volumes:
+  mongodb_data:
+    driver: local
+  redis_data:
+    driver: local
+
+networks:
+  contest-voting-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+# Health check and monitoring
+x-healthcheck: &healthcheck
+  test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+  interval: 30s
+  timeout: 10s
+  retries: 3
+  start_period: 40s
